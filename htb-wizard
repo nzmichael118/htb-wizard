@@ -1,0 +1,53 @@
+#!/bin/bash
+
+WORDLIST_DIR="/usr/share/wordlists"
+SUBDOMAIN_WORDLIST="$WORDLIST_DIR/amass/subdomains-top1mil-20000.txt"
+DIR_WORDLIST="$WORDLIST_DIR/dirb/big.txt"
+IP="$1"
+DOMAIN="$2"
+OUTDIR="enum_$DOMAIN"
+
+# Check for valid usage
+if [[ -z "$IP" || -z "$DOMAIN" ]]; then
+        echo "Usage: sudo $0 <IP> <DOMAIN>"
+        exit 1
+fi
+ 
+mkdir -p "$OUTDIR"/{nmap,ffuf,dirs}
+
+echo " -> Adding domain to /etc/hosts"
+if ! grep -q "$DOMAIN" /etc/hosts; then
+        echo "$IP $DOMAIN" >> /etc/hosts
+fi
+
+echo " -> Running NMAP services scan"
+nmap -sVC "$IP" -oA "$OUTDIR/nmap/services"
+
+echo " -> Fuzzing Subdomains"
+ffuf -w "$SUBDOMAIN_WORDLIST" \
+-u http://FUZZ."$DOMAIN"/ \
+-H "Host: FUZZ.$DOMAIN" \
+-mc 200 \
+-o "$OUTDIR/ffuf/subdomains.json" \
+-of json
+
+
+echo " -> Extracting discovered subdomains"
+jq -r '.results[].host' "$OUTDIR/ffuf/subdomains.json" 2>/dev/null | sort -u > "$OUTDIR/subdomains.txt"
+
+echo " -> Directory enumeration of main domain"
+gobuster dir -u "http://$DOMAIN" \
+        -w "$DIR_WORDLIST" \
+        -o "$OUTDIR/dirs/$DOMAIN.txt"
+echo "[+] Directory enumeration of discovered subdomains"
+if [[ -s "$OUTDIR/subdomains.txt" ]]; then
+  while read sub; do
+    gobuster dir -u "http://$sub" \
+            -w "$DIR_WORDLIST" \
+            -o "$OUTDIR/dirs/$sub.txt"
+  done < "$OUTDIR/subdomains.txt"
+fi
+
+echo " -> Enumeration complete. Results saved in $OUTDIR/ "
+
+exit 0
